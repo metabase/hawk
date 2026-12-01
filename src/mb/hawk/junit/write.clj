@@ -27,13 +27,18 @@
 
 (declare summary-filename)
 
+(defn delete-summary!
+  "Delete the summary file, if there is one."
+  []
+  (Files/deleteIfExists (.toPath (io/file *output-dir* summary-filename))))
+
 (defn clean-output-dir!
   "Clear any files in the output dir, and forget earlier write failures; create the dir if needed."
   []
   (reset! write-failed? false)
   (let [file (io/file *output-dir*)]
     ;; The summary goes first, so a kill partway through the rest can't leave it vouching for what remains.
-    (Files/deleteIfExists (.toPath (io/file file summary-filename)))
+    (delete-summary!)
     (when (and (.exists file)
                (.isDirectory file))
       (FileUtils/deleteDirectory file))
@@ -55,18 +60,20 @@
   "Call `f` with a UTF-8 writer, then move what it wrote to `filename` in the output dir, replacing any earlier file.
   Returns true when the file was written."
   [filename f]
-  (let [dir    *output-dir*
+  (let [dir    (io/file *output-dir*)
         target (io/file dir filename)
-        tmp    (io/file dir (str filename ".tmp"))]
+        tmp    (volatile! nil)]
     (try
-      (.mkdirs (io/file dir))
-      (with-open [w (io/writer tmp :encoding "UTF-8")]
+      (.mkdirs dir)
+      ;; A name of its own, since two writes of one file can overlap (a test that runs its own namespace's tests).
+      (vreset! tmp (java.io.File/createTempFile (str filename ".") ".tmp" dir))
+      (with-open [w (io/writer @tmp :encoding "UTF-8")]
         (f w))
-      (move-into-place! tmp target)
+      (move-into-place! @tmp target)
       true
       (catch Throwable e
         (reset! write-failed? true)
-        (.delete tmp)
+        (some-> ^java.io.File @tmp .delete)
         (warn! "could not write JUnit file" (str target) (str "(" (ex-message e) ")"))
         false))))
 
@@ -327,9 +334,10 @@
   "Write the run's `summary` counts to [[summary-filename]] as JSON: `test`, `pass`, `fail` and `error`."
   [{test-count :test, :keys [pass fail error]}]
   (write-file! summary-filename
+               ;; `str`, not `format`: `%d` follows the JVM's locale, and some locales don't use ASCII digits.
                #(.write ^java.io.Writer %
-                        (format "{\"test\": %d, \"pass\": %d, \"fail\": %d, \"error\": %d}\n"
-                                (or test-count 0) (or pass 0) (or fail 0) (or error 0)))))
+                        (str "{\"test\": " (or test-count 0) ", \"pass\": " (or pass 0)
+                             ", \"fail\": " (or fail 0) ", \"error\": " (or error 0) "}\n"))))
 
 (defonce ^:private thread-pool (atom nil))
 

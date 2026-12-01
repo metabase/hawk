@@ -226,3 +226,16 @@
             (write/clean-output-dir!)
             (is (.isDirectory ^File dir))
             (is (empty? (file-names dir)))))))))
+
+(deftest summary-digits-are-ascii-test
+  (testing "the summary is valid JSON whatever the JVM's locale"
+    (let [default (java.util.Locale/getDefault)]
+      (try
+        (java.util.Locale/setDefault (java.util.Locale/forLanguageTag "ar-EG-u-nu-arab"))
+        (do-with-output-dir
+         (fn [dir]
+           (write/write-summary! {:test 12, :pass 34, :fail 0, :error 0})
+           (is (= "{\"test\": 12, \"pass\": 34, \"fail\": 0, \"error\": 0}\n"
+                  (slurp (io/file dir write/summary-filename))))))
+        (finally
+          (java.util.Locale/setDefault default))))))
