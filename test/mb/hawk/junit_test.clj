@@ -19,11 +19,13 @@
   [f]
   (let [calls (atom [])]
     ;; Fresh state and captured writers, so this test's events stay out of the enclosing run's JUnit output.
-    (with-redefs-fn {#'junit/var-less-errors       (atom {})
-                     #'write/write-var-less-errors! (fn [ns-symbol errors]
-                                                      (when (seq errors)
-                                                        (swap! calls conj [:var-less ns-symbol (mapv :message errors)])))
-                     #'write/write-ns-result!       #(swap! calls conj [:ns-result (ns-name (:ns %))])}
+    (with-redefs-fn {#'junit/fixture-errors           (atom {})
+                     #'junit/errors-outside-tests     (atom [])
+                     #'write/write-var-less-errors!   (fn [ns-symbol errors]
+                                                        (when (seq errors)
+                                                          (swap! calls conj [:var-less ns-symbol (mapv :message errors)])))
+                     #'write/write-ns-result!         #(swap! calls conj [:ns-result (ns-name (:ns %))])
+                     #'write/wait-for-writes-to-finish (constantly true)}
       ;; Inside a test, `handle-event!` attributes an event to the running test var unless none is bound.
       #(binding [*testing-vars* (list)]
          (f)))
@@ -46,20 +48,27 @@
                           (report-var-less-error! "teardown boom" [fake-ns :clojure.test/once-fixtures])
                           (junit/handle-event! {:type :end-test-ns, :ns fake-ns}))))))))
 
+(deftest ^:synchronized summary-writes-fixture-errors-of-unfinished-namespaces-test
+  (testing ":summary writes the fixture errors of a namespace that never reported :end-test-ns"
+    (let [fake-ns (create-ns 'mb.hawk.junit-test.fake-test)]
+      (is (= [[:var-less 'mb.hawk.junit-test.fake-test ["setup boom"]]]
+             (writes #(do (report-var-less-error! "setup boom" [fake-ns :clojure.test/once-fixtures])
+                          (junit/handle-event! {:type :summary, :test 0, :pass 0, :fail 0, :error 0}))))))))
+
 (defn- summaries-written
-  "Handle a `:summary` event, with the namespace writers reporting `finished?`, and return the counts of each summary
+  "Call [[junit/write-summary!]] with the run's files reporting `all-written?`, and return the counts of each summary
   written."
-  [finished?]
+  [all-written?]
   (let [summaries (atom [])]
-    (with-redefs-fn {#'write/wait-for-writes-to-finish (constantly finished?)
+    (with-redefs-fn {#'write/wait-for-writes-to-finish (constantly all-written?)
                      #'write/write-summary!            #(swap! summaries conj %)}
-      #(junit/handle-event! {:type :summary, :test 3, :pass 5, :fail 1, :error 0}))
+      #(junit/write-summary! {:type :summary, :test 3, :pass 5, :fail 1, :error 0}))
     (map #(select-keys % [:test :pass :fail :error]) @summaries)))
 
-(deftest ^:synchronized summary-marks-a-finished-run-test
-  (testing ":summary writes the marker once the namespace files are written"
+(deftest summary-marks-a-finished-run-test
+  (testing "the summary is written once every file of the run is written"
     (is (= [{:test 3, :pass 5, :fail 1, :error 0}]
            (summaries-written true))))
 
-  (testing ":summary writes no marker when namespace files were still being written"
+  (testing "no summary is written when a file is missing"
     (is (empty? (summaries-written false)))))

@@ -113,9 +113,24 @@
     (is (some #{#'only-test}
               (hawk/find-tests "test/mb/hawk/core_test.clj" nil)))))
 
-(deftest ^:synchronized empty-run-writes-a-summary-test
+(defn- summaries-written
+  "Run the tests `options` select, as the CLI does but returning instead of exiting, and return the counts of each
+  JUnit summary written."
+  [options]
+  (let [summaries (atom [])]
+    ;; JUnit output stubbed out, so this run leaves the enclosing run's output alone.
+    (with-redefs-fn {#'hawk.junit/handle-event!  (constantly nil)
+                     #'hawk.junit/clear-output!  (constantly nil)
+                     #'hawk.junit/write-summary! #(swap! summaries conj (select-keys % [:test :pass :fail :error]))}
+      #(binding [*out* (java.io.StringWriter.)]
+         (#'hawk/find-and-run-tests-with-options (merge {:mode :repl} options))))
+    @summaries))
+
+(deftest ^:synchronized summary-covers-the-whole-run-test
+  (testing "a run with :times writes one summary, with every pass's counts"
+    (is (= [{:test 2, :pass 2, :fail 0, :error 0}]
+           (summaries-written {:only ['mb.hawk.core-test/simple], :times 2}))))
+
   (testing "a run that selects no tests still finishes, so it gets a summary"
-    (let [events (atom [])]
-      (with-redefs-fn {#'hawk.junit/handle-event! #(swap! events conj (:type %))}
-        #(hawk/run-tests []))
-      (is (= [:begin-test-run :summary] @events)))))
+    (is (= [{:test 0, :pass 0, :fail 0, :error 0}]
+           (summaries-written {:only ['mb.hawk.core-test], :only-tags [:no-such-tag]})))))

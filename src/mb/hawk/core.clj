@@ -203,10 +203,6 @@
                         options)]
      (when-not (every? var? test-vars)
        (throw (ex-info "Invalid test vars" {:test-vars test-vars, :options options})))
-     (when (empty? test-vars)
-       ;; eftest reports no events for an empty selection, but the run still finished and gets its JUnit summary.
-       (hawk.junit/handle-event! {:type :begin-test-run})
-       (hawk.junit/handle-event! (assoc t/*initial-report-counters* :type :summary)))
      (binding [*parallel-test-counter* (atom {})]
        (merge
         (mb.eftest.runner/run-tests
@@ -266,6 +262,9 @@
                             [summary fail?])
                           (finally
                             (hawk.hooks/after-run options)))]
+    ;; Only here, once every `:times` pass and the after-run hooks are done: a run that throws before this, or is
+    ;; killed, leaves no summary.
+    (hawk.junit/write-summary! summary)
     (case (:mode options)
       (:cli/local :cli/ci) (System/exit (if fail? 1 0))
       :repl                summary)))

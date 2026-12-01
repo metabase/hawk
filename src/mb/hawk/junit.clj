@@ -6,33 +6,41 @@
 
 (set! *warn-on-reflection* true)
 
-;; Var-less `:error`s (fixture-init throws, namespace load/compile errors) belong to no test var, so they can't be
-;; attached to a namespace's `<testcase>` output. We collect them here by namespace symbol (nil when there is none).
-;; A namespace's errors are written when it ends; those with no namespace are rare, and are rewritten as each one
-;; arrives. See `mb.hawk.junit.write`.
-(defonce ^:private var-less-errors (atom {}))
+;; Var-less `:error`s belong to no test var, so they can't be attached to a namespace's `<testcase>` output. Those from
+;; a namespace's fixtures are kept by namespace symbol and written when it ends. Those with no namespace are rare, and
+;; their file is rewritten as each one arrives. See `mb.hawk.junit.write`.
+(defonce ^:private fixture-errors (atom {}))
+
+(defonce ^:private errors-outside-tests (atom []))
 
 (defn- record-var-less-error!
-  "Add `error` to the run's var-less errors, writing the batch at once when it belongs to no namespace."
+  "Keep `error` with its namespace's fixture errors, or write it at once when it has no namespace."
   [error]
   ;; The path starts with the namespace object, or its symbol.
-  (let [test-ns (some-> error :testing-path first str symbol)]
-    (if test-ns
-      (swap! var-less-errors update test-ns (fnil conj []) error)
-      ;; The lock keeps two writers off the same temporary file, and makes the last file written the most complete.
-      (locking var-less-errors
-        (write/write-var-less-errors! nil (get (swap! var-less-errors update nil (fnil conj []) error) nil))))))
+  (if-let [ns-symbol (some-> error :testing-path first str symbol)]
+    (swap! fixture-errors update ns-symbol (fnil conj []) error)
+    ;; The lock keeps two writers off the same temporary file, and makes the last file written the most complete.
+    (locking errors-outside-tests
+      (write/write-var-less-errors! nil (swap! errors-outside-tests conj error)))))
 
-(defn- write-ns-var-less-errors!
-  "Write the var-less errors recorded for `test-ns`, a namespace symbol, and forget them."
-  [test-ns]
-  (let [[old] (swap-vals! var-less-errors dissoc test-ns)]
-    (write/write-var-less-errors! test-ns (get old test-ns))))
+(defn- write-fixture-errors!
+  "Write the fixture errors recorded for `ns-symbol`, and forget them."
+  [ns-symbol]
+  (let [[old] (swap-vals! fixture-errors dissoc ns-symbol)]
+    (write/write-var-less-errors! ns-symbol (get old ns-symbol))))
 
 (defn clear-output!
   "Delete the JUnit output of an earlier run."
   []
   (write/clean-output-dir!))
+
+(defn write-summary!
+  "Write the run's `summary` counts to `mb_hawk_summary.json` once every other JUnit file of the run is written, and
+  nothing when a file is missing.
+  Call it once the whole run, every `:times` pass and the after-run hooks included, has finished."
+  [summary]
+  (when (write/wait-for-writes-to-finish)
+    (write/write-summary! summary)))
 
 (defmulti ^:private handle-event!*
   {:arglists '([event])}
@@ -63,16 +71,17 @@
 (defmethod handle-event!* :begin-test-run
   [_]
   (write/clean-output-dir!)
-  (reset! var-less-errors {})
+  (reset! fixture-errors {})
+  (reset! errors-outside-tests [])
   (write/create-thread-pool!))
 
+;; The end of one pass. The summary file waits for the whole run; see [[write-summary!]].
 (defmethod handle-event!* :summary
-  [summary]
+  [_]
   ;; Errors for a namespace that never reported `:end-test-ns`.
-  (doseq [test-ns (remove nil? (keys @var-less-errors))]
-    (write-ns-var-less-errors! test-ns))
-  (when (write/wait-for-writes-to-finish)
-    (write/write-summary! summary)))
+  (doseq [ns-symbol (keys @fixture-errors)]
+    (write-fixture-errors! ns-symbol))
+  (write/wait-for-writes-to-finish))
 
 (defmethod handle-event!* :begin-test-ns
   [{test-ns :ns}]
@@ -88,7 +97,7 @@
 (defmethod handle-event!* :end-test-ns
   [{test-ns :ns, :as event}]
   ;; Before the results, so a namespace with a results file always has its errors file too.
-  (write-ns-var-less-errors! (ns-name test-ns))
+  (write-fixture-errors! (ns-name test-ns))
   (let [context (::context (meta test-ns))
         result  (merge
                  event

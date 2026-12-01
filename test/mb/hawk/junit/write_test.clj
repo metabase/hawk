@@ -8,6 +8,7 @@
    (java.io ByteArrayInputStream File StringWriter)
    (java.nio.file Files)
    (java.nio.file.attribute FileAttribute)
+   (java.util.concurrent Executors)
    (javax.xml.stream XMLOutputFactory XMLStreamWriter)))
 
 (set! *warn-on-reflection* true)
@@ -159,7 +160,7 @@
        ;; This test's own failure flag and pool, so the enclosing run's are untouched.
        (with-redefs-fn {#'write/write-failed? (atom false)
                         #'write/thread-pool   (atom nil)}
-         #(let [err (java.io.StringWriter.)]
+         #(let [err (StringWriter.)]
             (binding [*err* err]
               (is (false? (#'write/write-file! "broken.xml" (fn [_] (throw (ex-info "disk full" {})))))))
             (is (re-find #"could not write JUnit file .*broken\.xml \(disk full\)" (str err)))
@@ -194,8 +195,8 @@
 
 (deftest rejected-ns-write-test
   (testing "a namespace write after the writers shut down is logged and keeps the run from being marked finished"
-    (let [pool (doto (java.util.concurrent.Executors/newCachedThreadPool) (.shutdown))
-          err  (java.io.StringWriter.)]
+    (let [pool (doto (Executors/newCachedThreadPool) (.shutdown))
+          err  (StringWriter.)]
       ;; This test's own pool and failure flag, so the enclosing run's writers are untouched.
       (with-redefs-fn {#'write/thread-pool   (atom pool)
                        #'write/write-failed? (atom false)}
@@ -210,6 +211,6 @@
     (with-redefs-fn {#'write/thread-pool   (atom nil)
                      #'write/write-failed? (atom false)}
       #(do
-         (binding [*err* (java.io.StringWriter.)]
+         (binding [*err* (StringWriter.)]
            (write/write-ns-result! {:ns (the-ns 'mb.hawk.junit.write-test)}))
          (is (false? (write/wait-for-writes-to-finish)))))))

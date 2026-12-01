@@ -21,6 +21,10 @@
 ;; Set when any file fails to write, so [[wait-for-writes-to-finish]] can refuse to vouch for the run's output.
 (defonce ^:private write-failed? (atom false))
 
+(defn- warn! [& args]
+  (binding [*out* *err*]
+    (apply println "Hawk:" args)))
+
 (defn clean-output-dir!
   "Clear any files in the output dir; create it if needed."
   []
@@ -58,8 +62,7 @@
       (catch Throwable e
         (reset! write-failed? true)
         (.delete tmp)
-        (binding [*out* *err*]
-          (println "Hawk could not write JUnit file" (str target) (str "(" (ex-message e) ")")))
+        (warn! "could not write JUnit file" (str target) (str "(" (ex-message e) ")"))
         false))))
 
 (defn- write-xml-file!
@@ -289,11 +292,12 @@
     (str "mb_hawk_fixture_errors." (munge test-ns) ".xml")
     "mb_hawk_errors_outside_tests.xml"))
 
+;; Emitting these keeps JUnit output consistent with the run's error total (and exit code), so downstream consumers
+;; don't silently lose them.
 (defn write-var-less-errors!
   "Write the var-less `errors` of `test-ns` (a namespace symbol, or nil for none) to [[var-less-errors-filename]],
   replacing an earlier batch.
-  Emitting them keeps JUnit output consistent with the run's error total (and exit code) so downstream consumers don't
-  silently lose them. Does nothing when `errors` is empty."
+  Does nothing when `errors` is empty."
   [test-ns errors]
   (when (seq errors)
     (write-xml-file!
@@ -310,12 +314,12 @@
             (write-var-less-error!* w error))))))))
 
 (def summary-filename
-  "The file in the output dir that marks a finished run. See [[write-summary!]]."
+  "The file in the output dir that marks a finished run.
+  Hawk writes it last, after every other JUnit file of the run, so a run with no such file did not finish."
   "mb_hawk_summary.json")
 
 (defn write-summary!
-  "Write the run's `summary` counts to [[summary-filename]] as JSON: `test`, `pass`, `fail` and `error`.
-  Hawk writes it last, after every other JUnit file, so a run with no such file did not finish."
+  "Write the run's `summary` counts to [[summary-filename]] as JSON: `test`, `pass`, `fail` and `error`."
   [{test-count :test, :keys [pass fail error]}]
   (write-file! summary-filename
                #(.write ^java.io.Writer %
@@ -350,31 +354,25 @@
       ;; A nil pool throws too: the writers are gone, so this file is missing and the run must not look finished.
       (catch Exception _
         (reset! write-failed? true)
-        (binding [*out* *err*]
-          (println "Hawk could not write JUnit results for" (str (:ns result)) "(the writers had shut down)"))))))
+        (warn! "could not write JUnit results for" (str (:ns result)) "(the writers had shut down)")))))
 
 (defn- drain-writers!
-  "Shut down the run's writer pool and wait up to 10 seconds for it to finish.
-  Returns true when it finished, or when there was no pool."
+  "Shut down the run's writer pool, if there is one, and wait up to 10 seconds for it to finish.
+  Writers still running then are interrupted, and count as failed writes."
   []
-  (if-let [^ThreadPoolExecutor pool @thread-pool]
-    (do
-      (.shutdown pool)
-      (let [finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
-        ;; Interrupt writers that are still going, so they don't write into a later `:times` iteration.
-        (when-not finished?
-          (.shutdownNow pool))
-        ;; Only this pool: a run that started meanwhile keeps its own.
-        (compare-and-set! thread-pool pool nil)
-        finished?))
-    true))
+  (when-let [^ThreadPoolExecutor pool @thread-pool]
+    (.shutdown pool)
+    (when-not (.awaitTermination pool 10 TimeUnit/SECONDS)
+      ;; Interrupt them, so they don't write into a later `:times` pass.
+      (.shutdownNow pool)
+      (reset! write-failed? true)
+      (warn! "JUnit writers were still running after 10 seconds; the run is not marked finished."))
+    ;; Only this pool: a run that started meanwhile keeps its own.
+    (compare-and-set! thread-pool pool nil)))
 
 (defn wait-for-writes-to-finish
   "Wait up to 10 seconds for the thread pool that writes results to finish.
   Returns true when every file of the run was written, and false when a write failed or was still running."
   []
-  (if (drain-writers!)
-    (not @write-failed?)
-    (binding [*out* *err*]
-      (println "Hawk's JUnit writers were still running after 10 seconds; the run is not marked finished.")
-      false)))
+  (drain-writers!)
+  (not @write-failed?))
