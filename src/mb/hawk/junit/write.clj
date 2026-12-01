@@ -8,6 +8,7 @@
    [clojure.string :as str]
    [pjstadig.print :as p])
   (:import
+   (java.nio.file CopyOption Files StandardCopyOption)
    (java.util.concurrent Executors ThreadFactory ThreadPoolExecutor TimeUnit)
    (javax.xml.stream XMLOutputFactory XMLStreamWriter)
    (org.apache.commons.io FileUtils)))
@@ -24,6 +25,29 @@
                (.isDirectory file))
       (FileUtils/deleteDirectory file))
     (.mkdirs file)))
+
+;; A run can be killed at any moment, and CI reads whatever files it left. Writing each file under a temporary name
+;; and renaming it into place means a reader sees either the whole file or none of it.
+(defn- write-file!
+  "Call `f` with a UTF-8 writer, then move what it wrote to `filename` in the output dir, replacing any earlier file."
+  [filename f]
+  (let [target (io/file output-dir filename)
+        tmp    (io/file output-dir (str filename ".tmp"))]
+    (with-open [w (io/writer tmp :encoding "UTF-8")]
+      (f w))
+    (Files/move (.toPath tmp)
+                (.toPath target)
+                (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))))
+
+(defn- write-xml-file!
+  "Call `f` with an `XMLStreamWriter` inside a started document, writing the result to `filename` in the output dir."
+  [filename f]
+  (write-file! filename (fn [writer]
+                          (let [w (.createXMLStreamWriter (XMLOutputFactory/newInstance) ^java.io.Writer writer)]
+                            (.writeStartDocument w)
+                            (f w)
+                            (.writeEndDocument w)
+                            (.flush w)))))
 
 ;; TODO -- not sure it makes sense to do this INSIDE OF CDATA ELEMENTS!!!
 (defn- escape-unprintable-characters
@@ -167,13 +191,8 @@
 
 (defn- write-ns-result!*
   ([{test-namespace :ns, :as result}]
-   (let [filename (str (munge (ns-name (the-ns test-namespace))) ".xml")]
-     (with-open [w (.createXMLStreamWriter (XMLOutputFactory/newInstance)
-                                           (io/writer (io/file output-dir filename)
-                                                      :encoding "UTF-8"))]
-       (.writeStartDocument w)
-       (write-ns-result!* w result)
-       (.writeEndDocument w))))
+   (write-xml-file! (str (munge (ns-name (the-ns test-namespace))) ".xml")
+                    #(write-ns-result!* % result)))
 
   ([w {test-namespace :ns, :as result}]
    (try
@@ -202,9 +221,9 @@
 ;;;; from JUnit entirely: the exit code and the JUnit output disagreed, and any consumer reconstructing the failed
 ;;;; set from JUnit (e.g. to compute a narrow rerun selector) would silently miss the error.
 ;;;;
-;;;; `mb.hawk.junit` collects them during the run and hands the whole batch to `write-var-less-errors!` at
-;;;; `:summary`. Each becomes a `<testcase>` with a non-empty `name` but deliberately NO `classname` -- see
-;;;; `var-less-error-name`.
+;;;; `mb.hawk.junit` collects them during the run and rewrites the whole batch with `write-var-less-errors!` each time
+;;;; one is added, so a run killed before `:summary` still has every error recorded up to then. Each becomes a
+;;;; `<testcase>` with a non-empty `name` but deliberately NO `classname` -- see `var-less-error-name`.
 
 (defn- var-less-error-name
   "A non-empty, human-readable `name` for a var-less error's `<testcase>`. Includes the namespace and fixture scope
@@ -238,25 +257,36 @@
                           (with-out-str (stacktrace/print-cause-trace actual))))))))))
 
 (defn write-var-less-errors!
-  "Write the var-less `errors` collected during the run to their own JUnit file. Emitting them keeps JUnit output
-  consistent with the run's error total (and exit code) so downstream consumers don't silently lose them. Does
-  nothing when `errors` is empty."
+  "Write the var-less `errors` collected during the run to `mb_hawk_var_less_errors.xml`, replacing an earlier batch.
+  Emitting them keeps JUnit output consistent with the run's error total (and exit code) so downstream consumers don't
+  silently lose them. Does nothing when `errors` is empty."
   [errors]
   (when (seq errors)
-    (with-open [w (.createXMLStreamWriter (XMLOutputFactory/newInstance)
-                                          (io/writer (io/file output-dir "mb_hawk_var_less_errors.xml")
-                                                     :encoding "UTF-8"))]
-      (.writeStartDocument w)
-      (write-element!
-       w "testsuite"
-       {:name     "mb.hawk.var-less-errors"
-        :tests    (count errors)
-        :errors   (count errors)
-        :failures 0}
-       (fn []
-         (doseq [error errors]
-           (write-var-less-error!* w error))))
-      (.writeEndDocument w))))
+    (write-xml-file!
+     "mb_hawk_var_less_errors.xml"
+     (fn [w]
+       (write-element!
+        w "testsuite"
+        {:name     "mb.hawk.var-less-errors"
+         :tests    (count errors)
+         :errors   (count errors)
+         :failures 0}
+        (fn []
+          (doseq [error errors]
+            (write-var-less-error!* w error))))))))
+
+(def summary-filename
+  "The file in the output dir that marks a finished run. See [[write-summary!]]."
+  "mb_hawk_summary.json")
+
+(defn write-summary!
+  "Write the run's `summary` counts to [[summary-filename]] as JSON: `test`, `pass`, `fail` and `error`.
+  Hawk writes it last, after every other JUnit file, so a run with no such file did not finish."
+  [{test-count :test, :keys [pass fail error]}]
+  (write-file! summary-filename
+               #(.write ^java.io.Writer %
+                        (format "{\"test\": %d, \"pass\": %d, \"fail\": %d, \"error\": %d}\n"
+                                (or test-count 0) (or pass 0) (or fail 0) (or error 0)))))
 
 (defonce ^:private thread-pool (atom nil))
 
@@ -283,9 +313,13 @@
       (.submit ^ThreadPoolExecutor @thread-pool thunk))))
 
 (defn wait-for-writes-to-finish
-  "Wait up to 10 seconds for the thread pool that writes results to finish."
+  "Wait up to 10 seconds for the thread pool that writes results to finish.
+  Returns false when writes were still running at the end of that time, and true otherwise."
   []
-  (when @thread-pool
-    (.shutdown ^ThreadPoolExecutor @thread-pool)
-    (.awaitTermination ^ThreadPoolExecutor @thread-pool 10 TimeUnit/SECONDS)
-    (reset! thread-pool nil)))
+  (if-let [^ThreadPoolExecutor pool @thread-pool]
+    (do
+      (.shutdown pool)
+      (let [finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
+        (reset! thread-pool nil)
+        finished?))
+    true))

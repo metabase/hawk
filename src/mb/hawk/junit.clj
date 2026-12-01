@@ -7,9 +7,16 @@
 (set! *warn-on-reflection* true)
 
 ;; Var-less `:error`s (fixture-init throws, namespace load/compile errors) belong to no test var, so they can't be
-;; attached to a namespace's `<testcase>` output. We collect them here across the run and hand the batch to
-;; `write/write-var-less-errors!` at `:summary`. See `mb.hawk.junit.write`.
+;; attached to a namespace's `<testcase>` output. We collect them here across the run and rewrite the batch with
+;; `write/write-var-less-errors!` as each one arrives. See `mb.hawk.junit.write`.
 (defonce ^:private var-less-errors (atom []))
+
+(defn- record-var-less-error!
+  "Add `error` to the run's var-less errors and write the whole batch."
+  [error]
+  ;; Errors from parallel tests can arrive together; the lock keeps the last file written the most complete one.
+  (locking var-less-errors
+    (write/write-var-less-errors! (swap! var-less-errors conj error))))
 
 (defmulti ^:private handle-event!*
   {:arglists '([event])}
@@ -44,9 +51,9 @@
   (write/create-thread-pool!))
 
 (defmethod handle-event!* :summary
-  [_]
-  (write/write-var-less-errors! @var-less-errors)
-  (write/wait-for-writes-to-finish))
+  [summary]
+  (when (write/wait-for-writes-to-finish)
+    (write/write-summary! summary)))
 
 (defmethod handle-event!* :begin-test-ns
   [{test-ns :ns}]
@@ -121,5 +128,4 @@
     ;; have no associated var/namespace. `clojure.test` still counts them toward the run's error total (and thus the
     ;; exit code), so surface them via a separate JUnit file rather than dropping them. `*testing-path*` gives the
     ;; namespace and fixture scope when known, purely for a readable name. See `mb.hawk.junit.write`.
-    (swap! var-less-errors conj
-           (assoc event :testing-path eftest.report/*testing-path*))))
+    (record-var-less-error! (assoc event :testing-path eftest.report/*testing-path*))))

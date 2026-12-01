@@ -1,10 +1,13 @@
 (ns mb.hawk.junit.write-test
   (:require
+   [clojure.java.io :as io]
    [clojure.test :refer :all]
    [clojure.xml :as xml]
    [mb.hawk.junit.write :as write])
   (:import
-   (java.io ByteArrayInputStream StringWriter)
+   (java.io ByteArrayInputStream File StringWriter)
+   (java.nio.file Files)
+   (java.nio.file.attribute FileAttribute)
    (javax.xml.stream XMLOutputFactory XMLStreamWriter)))
 
 (set! *warn-on-reflection* true)
@@ -116,3 +119,38 @@
         (is (= :error error-tag))
         (is (= "clojure.lang.ExceptionInfo" (:type error-attrs)))
         (is (= "fixture boom" (:message error-attrs)))))))
+
+(defn- do-with-output-dir
+  "Call `f` with a fresh temporary directory standing in for the JUnit output dir."
+  [f]
+  (let [dir (.toFile (Files/createTempDirectory "hawk-junit" (make-array FileAttribute 0)))]
+    (with-redefs-fn {#'write/output-dir (str dir)}
+      #(f dir))))
+
+(defn- file-names [^File dir]
+  (sort (map #(.getName ^File %) (.listFiles dir))))
+
+(deftest write-var-less-errors-test
+  (testing "each batch replaces the last one whole, leaving no temporary file"
+    (do-with-output-dir
+     (fn [dir]
+       (write/write-var-less-errors! [{:message "first" :actual (ex-info "first" {})}])
+       (write/write-var-less-errors! [{:message "first" :actual (ex-info "first" {})}
+                                      {:message "second" :actual (ex-info "second" {})}])
+       (is (= ["mb_hawk_var_less_errors.xml"] (file-names dir)))
+       (is (= "2" (-> (io/file dir "mb_hawk_var_less_errors.xml") xml/parse :attrs :errors))))))
+
+  (testing "an empty batch writes nothing"
+    (do-with-output-dir
+     (fn [dir]
+       (write/write-var-less-errors! [])
+       (is (empty? (file-names dir)))))))
+
+(deftest write-summary-test
+  (testing "the summary file holds the run's counts as JSON"
+    (do-with-output-dir
+     (fn [dir]
+       (write/write-summary! {:type :summary, :test 3, :pass 5, :fail 1, :error 0, :duration 12.5})
+       (is (= [write/summary-filename] (file-names dir)))
+       (is (= "{\"test\": 3, \"pass\": 5, \"fail\": 1, \"error\": 0}\n"
+              (slurp (io/file dir write/summary-filename))))))))
