@@ -124,8 +124,8 @@
   "Call `f` with a fresh temporary directory standing in for the JUnit output dir."
   [f]
   (let [dir (.toFile (Files/createTempDirectory "hawk-junit" (make-array FileAttribute 0)))]
-    (with-redefs-fn {#'write/output-dir (str dir)}
-      #(f dir))))
+    (binding [write/*output-dir* (str dir)]
+      (f dir))))
 
 (defn- file-names [^File dir]
   (sort (map #(.getName ^File %) (.listFiles dir))))
@@ -134,17 +134,37 @@
   (testing "each batch replaces the last one whole, leaving no temporary file"
     (do-with-output-dir
      (fn [dir]
-       (write/write-var-less-errors! [{:message "first", :actual (ex-info "first" {})}])
-       (write/write-var-less-errors! [{:message "first", :actual (ex-info "first" {})}
-                                      {:message "second", :actual (ex-info "second" {})}])
+       (write/write-var-less-errors! nil [{:message "first", :actual (ex-info "first" {})}])
+       (write/write-var-less-errors! nil [{:message "first", :actual (ex-info "first" {})}
+                                          {:message "second", :actual (ex-info "second" {})}])
        (is (= ["mb_hawk_var_less_errors.xml"] (file-names dir)))
        (is (= "2" (-> (io/file dir "mb_hawk_var_less_errors.xml") xml/parse :attrs :errors))))))
 
   (testing "an empty batch writes nothing"
     (do-with-output-dir
      (fn [dir]
-       (write/write-var-less-errors! [])
-       (is (empty? (file-names dir)))))))
+       (write/write-var-less-errors! 'my.app-test [])
+       (is (empty? (file-names dir))))))
+
+  (testing "a namespace's errors get a file named after it"
+    (do-with-output-dir
+     (fn [dir]
+       (write/write-var-less-errors! 'my.app-test [{:message "boom", :actual (ex-info "boom" {})}])
+       (is (= ["mb_hawk_var_less_errors.my.app_test.xml"] (file-names dir)))))))
+
+(deftest failed-write-test
+  (testing "a failed write is logged, leaves no file, and keeps the run from being marked finished"
+    (do-with-output-dir
+     (fn [dir]
+       (write/clean-output-dir!)
+       (let [err (java.io.StringWriter.)]
+         (binding [*err* err]
+           (is (false? (#'write/write-file! "broken.xml" (fn [_] (throw (ex-info "disk full" {})))))))
+         (is (re-find #"could not write JUnit file .*broken\.xml \(disk full\)" (str err))))
+       (is (empty? (file-names dir)))
+       (is (false? (write/wait-for-writes-to-finish)))
+       (write/clean-output-dir!)
+       (is (true? (write/wait-for-writes-to-finish)))))))
 
 (deftest write-ns-result-test
   (testing "a namespace's results land in its own file, leaving no temporary file"

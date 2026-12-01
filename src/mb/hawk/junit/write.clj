@@ -8,36 +8,59 @@
    [clojure.string :as str]
    [pjstadig.print :as p])
   (:import
-   (java.nio.file CopyOption Files StandardCopyOption)
+   (java.nio.file AtomicMoveNotSupportedException CopyOption Files StandardCopyOption)
    (java.util.concurrent Executors ThreadFactory ThreadPoolExecutor TimeUnit)
    (javax.xml.stream XMLOutputFactory XMLStreamWriter)
    (org.apache.commons.io FileUtils)))
 
 (set! *warn-on-reflection* true)
 
-(def ^String ^:private output-dir "target/junit")
+;; Dynamic so tests can bind it on their own thread, leaving the enclosing run's background writers alone.
+(def ^:dynamic ^String ^:private *output-dir* "target/junit")
+
+;; Set when any file fails to write, so [[wait-for-writes-to-finish]] can refuse to vouch for the run's output.
+(defonce ^:private write-failed? (atom false))
 
 (defn clean-output-dir!
   "Clear any files in the output dir; create it if needed."
   []
-  (let [file (io/file output-dir)]
+  (reset! write-failed? false)
+  (let [file (io/file *output-dir*)]
     (when (and (.exists file)
                (.isDirectory file))
       (FileUtils/deleteDirectory file))
     (.mkdirs file)))
 
-;; A run can be killed at any moment, and CI reads whatever files it left. Writing each file under a temporary name
-;; and renaming it into place means a reader sees either the whole file or none of it.
-(defn- write-file!
-  "Call `f` with a UTF-8 writer, then move what it wrote to `filename` in the output dir, replacing any earlier file."
-  [filename f]
-  (let [target (io/file output-dir filename)
-        tmp    (io/file output-dir (str filename ".tmp"))]
-    (with-open [w (io/writer tmp :encoding "UTF-8")]
-      (f w))
+(defn- move-into-place! [^java.io.File tmp ^java.io.File target]
+  (try
     (Files/move (.toPath tmp)
                 (.toPath target)
-                (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))))
+                (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
+    (catch AtomicMoveNotSupportedException _
+      (Files/move (.toPath tmp) (.toPath target) (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING])))))
+
+;; A run can be killed at any moment, and CI reads whatever files it left. Writing each file under a temporary name
+;; and renaming it into place means a reader sees either the whole file or none of it. A failed write is logged rather
+;; than thrown: JUnit output must never stop the test run, and the missing file keeps the run from being marked
+;; finished.
+(defn- write-file!
+  "Call `f` with a UTF-8 writer, then move what it wrote to `filename` in the output dir, replacing any earlier file.
+  Returns true when the file was written."
+  [filename f]
+  (let [dir    *output-dir*
+        target (io/file dir filename)
+        tmp    (io/file dir (str filename ".tmp"))]
+    (try
+      (with-open [w (io/writer tmp :encoding "UTF-8")]
+        (f w))
+      (move-into-place! tmp target)
+      true
+      (catch Throwable e
+        (reset! write-failed? true)
+        (.delete tmp)
+        (binding [*out* *err*]
+          (println "Hawk could not write JUnit file" (str target) (str "(" (ex-message e) ")")))
+        false))))
 
 (defn- write-xml-file!
   "Call `f` with an `XMLStreamWriter` inside a started document, writing the result to `filename` in the output dir."
@@ -221,9 +244,10 @@
 ;;;; from JUnit entirely: the exit code and the JUnit output disagreed, and any consumer reconstructing the failed
 ;;;; set from JUnit (e.g. to compute a narrow rerun selector) would silently miss the error.
 ;;;;
-;;;; `mb.hawk.junit` collects them during the run and rewrites the whole batch with `write-var-less-errors!` each time
-;;;; one is added, so a run killed before `:summary` still has every error recorded up to then. Each becomes a
-;;;; `<testcase>` with a non-empty `name` but deliberately NO `classname` -- see `var-less-error-name`.
+;;;; `mb.hawk.junit` writes a namespace's errors to their own file when the namespace ends, just before its results, so
+;;;; a run killed before `:summary` keeps them for every namespace that finished. Errors with no namespace are rare and
+;;;; go to one file that is rewritten as each arrives. Each becomes a `<testcase>` with a non-empty `name` but
+;;;; deliberately NO `classname` -- see `var-less-error-name`.
 
 (defn- var-less-error-name
   "A non-empty, human-readable `name` for a var-less error's `<testcase>`. Includes the namespace and fixture scope
@@ -256,14 +280,22 @@
           (.writeCData w (decolorize-and-escape
                           (with-out-str (stacktrace/print-cause-trace actual))))))))))
 
+(defn var-less-errors-filename
+  "The file for the var-less errors of `test-ns`, a namespace symbol, or of no namespace when it is nil."
+  [test-ns]
+  (if test-ns
+    (str "mb_hawk_var_less_errors." (munge test-ns) ".xml")
+    "mb_hawk_var_less_errors.xml"))
+
 (defn write-var-less-errors!
-  "Write the var-less `errors` collected during the run to `mb_hawk_var_less_errors.xml`, replacing an earlier batch.
+  "Write the var-less `errors` of `test-ns` (a namespace symbol, or nil for none) to [[var-less-errors-filename]],
+  replacing an earlier batch.
   Emitting them keeps JUnit output consistent with the run's error total (and exit code) so downstream consumers don't
   silently lose them. Does nothing when `errors` is empty."
-  [errors]
+  [test-ns errors]
   (when (seq errors)
     (write-xml-file!
-     "mb_hawk_var_less_errors.xml"
+     (var-less-errors-filename test-ns)
      (fn [w]
        (write-element!
         w "testsuite"
@@ -314,12 +346,15 @@
 
 (defn wait-for-writes-to-finish
   "Wait up to 10 seconds for the thread pool that writes results to finish.
-  Returns false when writes were still running at the end of that time, and true otherwise."
+  Returns true when every file of the run was written, and false when a write failed or was still running."
   []
-  (if-let [^ThreadPoolExecutor pool @thread-pool]
-    (do
-      (.shutdown pool)
-      (let [finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
-        (reset! thread-pool nil)
-        finished?))
-    true))
+  (let [finished? (if-let [^ThreadPoolExecutor pool @thread-pool]
+                    (let [_         (.shutdown pool)
+                          finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
+                      (reset! thread-pool nil)
+                      finished?)
+                    true)]
+    (when-not finished?
+      (binding [*out* *err*]
+        (println "Hawk's JUnit writers were still running after 10 seconds; the run is not marked finished.")))
+    (and finished? (not @write-failed?))))
