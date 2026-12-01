@@ -9,7 +9,7 @@
    [pjstadig.print :as p])
   (:import
    (java.nio.file AtomicMoveNotSupportedException CopyOption Files StandardCopyOption)
-   (java.util.concurrent Executors RejectedExecutionException ThreadFactory ThreadPoolExecutor TimeUnit)
+   (java.util.concurrent Executors ThreadFactory ThreadPoolExecutor TimeUnit)
    (javax.xml.stream XMLOutputFactory XMLStreamWriter)
    (org.apache.commons.io FileUtils)))
 
@@ -340,15 +340,16 @@
   is encountered."
   [result]
   ;; One read of the atom: [[wait-for-writes-to-finish]] can clear it, or shut the pool down, at any moment.
-  (when-let [^ThreadPoolExecutor pool @thread-pool]
-    (let [^Callable thunk (fn []
-                            (write-ns-result!* result))]
-      (try
-        (.submit pool thunk)
-        (catch RejectedExecutionException _
-          (reset! write-failed? true)
-          (binding [*out* *err*]
-            (println "Hawk could not write JUnit results for" (str (:ns result)) "(the writers had shut down)")))))))
+  (let [^ThreadPoolExecutor pool @thread-pool
+        ^Callable thunk          (fn []
+                                   (write-ns-result!* result))]
+    (try
+      (.submit pool thunk)
+      ;; A nil pool throws too: the writers are gone, so this file is missing and the run must not look finished.
+      (catch Exception _
+        (reset! write-failed? true)
+        (binding [*out* *err*]
+          (println "Hawk could not write JUnit results for" (str (:ns result)) "(the writers had shut down)"))))))
 
 (defn- drain-writers!
   "Shut down the run's writer pool and wait up to 10 seconds for it to finish.
@@ -358,6 +359,9 @@
     (do
       (.shutdown pool)
       (let [finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
+        ;; Interrupt writers that are still going, so they don't write into a later `:times` iteration.
+        (when-not finished?
+          (.shutdownNow pool))
         ;; Only this pool: a run that started meanwhile keeps its own.
         (compare-and-set! thread-pool pool nil)
         finished?))

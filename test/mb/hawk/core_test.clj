@@ -2,7 +2,8 @@
   (:require
    [clojure.set :as set]
    [clojure.test :refer :all]
-   [mb.hawk.core :as hawk]))
+   [mb.hawk.core :as hawk]
+   [mb.hawk.junit :as hawk.junit]))
 
 (deftest simple
   ;; need a test that already exists without moving them or circularity
@@ -111,3 +112,10 @@
   (testing "Can find tests when supplied a file path"
     (is (some #{#'only-test}
               (hawk/find-tests "test/mb/hawk/core_test.clj" nil)))))
+
+(deftest ^:synchronized empty-run-writes-a-summary-test
+  (testing "a run that selects no tests still finishes, so it gets a summary"
+    (let [events (atom [])]
+      (with-redefs-fn {#'hawk.junit/handle-event! #(swap! events conj (:type %))}
+        #(hawk/run-tests []))
+      (is (= [:begin-test-run :summary] @events)))))

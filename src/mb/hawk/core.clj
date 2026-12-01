@@ -203,6 +203,10 @@
                         options)]
      (when-not (every? var? test-vars)
        (throw (ex-info "Invalid test vars" {:test-vars test-vars, :options options})))
+     (when (empty? test-vars)
+       ;; eftest reports no events for an empty selection, but the run still finished and gets its JUnit summary.
+       (hawk.junit/handle-event! {:type :begin-test-run})
+       (hawk.junit/handle-event! (assoc t/*initial-report-counters* :type :summary)))
      (binding [*parallel-test-counter* (atom {})]
        (merge
         (mb.eftest.runner/run-tests
@@ -242,6 +246,8 @@
   "Entrypoint for the test runner. `options` are passed directly to `eftest`; see https://github.com/weavejester/eftest
   for full list of options."
   [options]
+  ;; Before discovery, so a run that fails or is killed before its first test leaves no summary from an earlier run.
+  (hawk.junit/clear-output!)
   (let [start-time-ms   (System/currentTimeMillis)
         options         (normalize-options options)
         test-vars       (find-tests-with-options options)

@@ -29,6 +29,11 @@
   (let [[old] (swap-vals! var-less-errors dissoc test-ns)]
     (write/write-var-less-errors! test-ns (get old test-ns))))
 
+(defn clear-output!
+  "Delete the JUnit output of an earlier run."
+  []
+  (write/clean-output-dir!))
+
 (defmulti ^:private handle-event!*
   {:arglists '([event])}
   :type)

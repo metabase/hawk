@@ -156,15 +156,17 @@
   (testing "a failed write is logged, leaves no file, and keeps the run from being marked finished"
     (do-with-output-dir
      (fn [dir]
-       (write/clean-output-dir!)
-       (let [err (java.io.StringWriter.)]
-         (binding [*err* err]
-           (is (false? (#'write/write-file! "broken.xml" (fn [_] (throw (ex-info "disk full" {})))))))
-         (is (re-find #"could not write JUnit file .*broken\.xml \(disk full\)" (str err))))
-       (is (empty? (file-names dir)))
-       (is (false? (write/wait-for-writes-to-finish)))
-       (write/clean-output-dir!)
-       (is (true? (write/wait-for-writes-to-finish)))))))
+       ;; This test's own failure flag and pool, so the enclosing run's are untouched.
+       (with-redefs-fn {#'write/write-failed? (atom false)
+                        #'write/thread-pool   (atom nil)}
+         #(let [err (java.io.StringWriter.)]
+            (binding [*err* err]
+              (is (false? (#'write/write-file! "broken.xml" (fn [_] (throw (ex-info "disk full" {})))))))
+            (is (re-find #"could not write JUnit file .*broken\.xml \(disk full\)" (str err)))
+            (is (empty? (file-names dir)))
+            (is (false? (write/wait-for-writes-to-finish)))
+            (write/clean-output-dir!)
+            (is (true? (write/wait-for-writes-to-finish)))))))))
 
 (deftest write-ns-result-test
   (testing "a namespace's results land in its own file, leaving no temporary file"
@@ -202,3 +204,12 @@
              (write/write-ns-result! {:ns (the-ns 'mb.hawk.junit.write-test)}))
            (is (re-find #"could not write JUnit results for mb\.hawk\.junit\.write-test" (str err)))
            (is (false? (write/wait-for-writes-to-finish))))))))
+
+(deftest pool-less-ns-write-test
+  (testing "a namespace write with no writers at all also keeps the run from being marked finished"
+    (with-redefs-fn {#'write/thread-pool   (atom nil)
+                     #'write/write-failed? (atom false)}
+      #(do
+         (binding [*err* (java.io.StringWriter.)]
+           (write/write-ns-result! {:ns (the-ns 'mb.hawk.junit.write-test)}))
+         (is (false? (write/wait-for-writes-to-finish)))))))
