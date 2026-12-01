@@ -9,7 +9,7 @@
    [pjstadig.print :as p])
   (:import
    (java.nio.file AtomicMoveNotSupportedException CopyOption Files StandardCopyOption)
-   (java.util.concurrent Executors ThreadFactory ThreadPoolExecutor TimeUnit)
+   (java.util.concurrent Executors RejectedExecutionException ThreadFactory ThreadPoolExecutor TimeUnit)
    (javax.xml.stream XMLOutputFactory XMLStreamWriter)
    (org.apache.commons.io FileUtils)))
 
@@ -339,10 +339,16 @@
   "Submit a background thread task to write the JUnit output for the tests in a namespace when an `:end-test-ns` event
   is encountered."
   [result]
-  (when @thread-pool
+  ;; One read of the atom: [[wait-for-writes-to-finish]] can clear it, or shut the pool down, at any moment.
+  (when-let [^ThreadPoolExecutor pool @thread-pool]
     (let [^Callable thunk (fn []
                             (write-ns-result!* result))]
-      (.submit ^ThreadPoolExecutor @thread-pool thunk))))
+      (try
+        (.submit pool thunk)
+        (catch RejectedExecutionException _
+          (reset! write-failed? true)
+          (binding [*out* *err*]
+            (println "Hawk could not write JUnit results for" (str (:ns result)) "(the writers had shut down)")))))))
 
 (defn wait-for-writes-to-finish
   "Wait up to 10 seconds for the thread pool that writes results to finish.
@@ -351,7 +357,8 @@
   (let [finished? (if-let [^ThreadPoolExecutor pool @thread-pool]
                     (let [_         (.shutdown pool)
                           finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
-                      (reset! thread-pool nil)
+                      ;; Only this pool: a run that started meanwhile keeps its own.
+                      (compare-and-set! thread-pool pool nil)
                       finished?)
                     true)]
     (when-not finished?

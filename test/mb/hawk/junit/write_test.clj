@@ -189,3 +189,16 @@
        (is (= [write/summary-filename] (file-names dir)))
        (is (= "{\"test\": 3, \"pass\": 5, \"fail\": 1, \"error\": 0}\n"
               (slurp (io/file dir write/summary-filename))))))))
+
+(deftest rejected-ns-write-test
+  (testing "a namespace write after the writers shut down is logged and keeps the run from being marked finished"
+    (let [pool (doto (java.util.concurrent.Executors/newCachedThreadPool) (.shutdown))
+          err  (java.io.StringWriter.)]
+      ;; This test's own pool and failure flag, so the enclosing run's writers are untouched.
+      (with-redefs-fn {#'write/thread-pool   (atom pool)
+                       #'write/write-failed? (atom false)}
+        #(do
+           (binding [*err* err]
+             (write/write-ns-result! {:ns (the-ns 'mb.hawk.junit.write-test)}))
+           (is (re-find #"could not write JUnit results for mb\.hawk\.junit\.write-test" (str err)))
+           (is (false? (write/wait-for-writes-to-finish))))))))
