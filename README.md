@@ -79,7 +79,8 @@ half-written `.xml` file; ignore any `.tmp` file it leaves. Errors that belong t
 `mb_hawk_fixture_errors.<namespace>.xml` when they come from a namespace's fixtures, written when the namespace ends and
 just before its results, and to `mb_hawk_errors_outside_tests.xml` as they happen when they have no namespace. Once every other file is written, Hawk
 writes the run's counts to `mb_hawk_summary.json`. A directory with no summary file is from a run that did not finish,
-or one where a file failed to write, and its other files cover only the namespaces that finished.
+or one where a file failed to write, and its other files cover only the namespaces that finished. With `:times`, each
+namespace's file holds its last pass, while the summary counts every pass.
 
 ## Parallel Tests
 

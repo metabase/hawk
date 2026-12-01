@@ -214,3 +214,15 @@
          (binding [*err* (StringWriter.)]
            (write/write-ns-result! {:ns (the-ns 'mb.hawk.junit.write-test)}))
          (is (false? (write/wait-for-writes-to-finish)))))))
+
+(deftest clean-output-dir-test
+  (testing "cleaning removes an earlier run's summary and files, and recreates the dir"
+    (do-with-output-dir
+     (fn [dir]
+       (with-redefs-fn {#'write/write-failed? (atom false)}
+         #(do
+            (write/write-summary! {:test 1, :pass 1, :fail 0, :error 0})
+            (spit (io/file dir "old.xml") "<testsuite/>")
+            (write/clean-output-dir!)
+            (is (.isDirectory ^File dir))
+            (is (empty? (file-names dir)))))))))

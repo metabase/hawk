@@ -68,9 +68,10 @@
 (defmethod handle-event!* :default
   [_])
 
+;; The start of one pass. The output dir is cleared once per run, by [[clear-output!]], so a `:times` pass keeps the
+;; files and write failures of the passes before it.
 (defmethod handle-event!* :begin-test-run
   [_]
-  (write/clean-output-dir!)
   (reset! fixture-errors {})
   (reset! errors-outside-tests [])
   (write/create-thread-pool!))

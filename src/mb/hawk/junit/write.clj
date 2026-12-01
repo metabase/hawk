@@ -25,11 +25,15 @@
   (binding [*out* *err*]
     (apply println "Hawk:" args)))
 
+(declare summary-filename)
+
 (defn clean-output-dir!
-  "Clear any files in the output dir; create it if needed."
+  "Clear any files in the output dir, and forget earlier write failures; create the dir if needed."
   []
   (reset! write-failed? false)
   (let [file (io/file *output-dir*)]
+    ;; The summary goes first, so a kill partway through the rest can't leave it vouching for what remains.
+    (Files/deleteIfExists (.toPath (io/file file summary-filename)))
     (when (and (.exists file)
                (.isDirectory file))
       (FileUtils/deleteDirectory file))
@@ -55,6 +59,7 @@
         target (io/file dir filename)
         tmp    (io/file dir (str filename ".tmp"))]
     (try
+      (.mkdirs (io/file dir))
       (with-open [w (io/writer tmp :encoding "UTF-8")]
         (f w))
       (move-into-place! tmp target)

@@ -17,14 +17,16 @@
   "Call `f` with fresh var-less error state, returning the writes it made as `[:var-less ns messages]` and
   `[:ns-result ns]`, in order."
   [f]
-  (let [calls (atom [])]
+  (let [calls            (atom [])
+        write-var-less!  (fn [ns-symbol errors]
+                           (when (seq errors)
+                             (swap! calls conj [:var-less ns-symbol (mapv :message errors)])))
+        write-ns-result! #(swap! calls conj [:ns-result (ns-name (:ns %))])]
     ;; Fresh state and captured writers, so this test's events stay out of the enclosing run's JUnit output.
-    (with-redefs-fn {#'junit/fixture-errors           (atom {})
-                     #'junit/errors-outside-tests     (atom [])
-                     #'write/write-var-less-errors!   (fn [ns-symbol errors]
-                                                        (when (seq errors)
-                                                          (swap! calls conj [:var-less ns-symbol (mapv :message errors)])))
-                     #'write/write-ns-result!         #(swap! calls conj [:ns-result (ns-name (:ns %))])
+    (with-redefs-fn {#'junit/fixture-errors            (atom {})
+                     #'junit/errors-outside-tests      (atom [])
+                     #'write/write-var-less-errors!    write-var-less!
+                     #'write/write-ns-result!          write-ns-result!
                      #'write/wait-for-writes-to-finish (constantly true)}
       ;; Inside a test, `handle-event!` attributes an event to the running test var unless none is bound.
       #(binding [*testing-vars* (list)]
@@ -72,3 +74,12 @@
 
   (testing "no summary is written when a file is missing"
     (is (empty? (summaries-written false)))))
+
+(deftest ^:synchronized write-failures-outlast-a-pass-test
+  (testing "a later :times pass keeps an earlier pass's write failure, so the run still gets no summary"
+    (let [write-failed? (atom true)]
+      ;; This test's own failure flag and no new pool, so the enclosing run's are untouched.
+      (with-redefs-fn {#'write/write-failed?      write-failed?
+                       #'write/create-thread-pool! (constantly nil)}
+        #(junit/handle-event! {:type :begin-test-run}))
+      (is (true? @write-failed?)))))
