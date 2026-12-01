@@ -22,10 +22,8 @@
                            (when (seq errors)
                              (swap! calls conj [:var-less ns-symbol (mapv :message errors)])))
         write-ns-result! #(swap! calls conj [:ns-result (ns-name (:ns %))])]
-    ;; Fresh state, as inside one run, and captured writers, so this test's events stay out of the enclosing run's
-    ;; JUnit output.
-    (with-redefs-fn {#'junit/run-depth                 (atom 1)
-                     #'junit/fixture-errors            (atom {})
+    ;; Fresh state and captured writers, so this test's events stay out of the enclosing run's JUnit output.
+    (with-redefs-fn {#'junit/fixture-errors            (atom {})
                      #'junit/errors-outside-tests      (atom [])
                      #'write/write-var-less-errors!    write-var-less!
                      #'write/write-ns-result!          write-ns-result!
@@ -80,31 +78,17 @@
 (deftest ^:synchronized write-failures-outlast-a-pass-test
   (testing "a later :times pass keeps an earlier pass's write failure, so the run still gets no summary"
     (let [write-failed? (atom true)]
-      ;; This test's own failure flag and depth and no new pool, so the enclosing run's are untouched.
-      (with-redefs-fn {#'junit/run-depth           (atom 0)
-                       #'write/write-failed?       write-failed?
+      ;; This test's own failure flag and no new pool, so the enclosing run's are untouched.
+      (with-redefs-fn {#'write/write-failed?       write-failed?
                        #'write/delete-summary!     (constantly nil)
                        #'write/create-thread-pool! (constantly nil)}
         #(junit/handle-event! {:type :begin-test-run}))
       (is (true? @write-failed?)))))
 
-(deftest ^:synchronized nested-run-shares-the-outer-writers-test
-  (testing "a run started inside a run neither replaces nor drains the outer run's writers"
-    (let [calls (atom [])]
-      ;; This test's own depth, and captured pool calls, so the enclosing run's writers are untouched.
-      (with-redefs-fn {#'junit/run-depth                 (atom 0)
-                       #'write/delete-summary!           (constantly nil)
-                       #'write/create-thread-pool!       #(swap! calls conj :create-pool)
-                       #'write/wait-for-writes-to-finish #(swap! calls conj :drain)}
-        #(doseq [event [:begin-test-run :begin-test-run :summary :summary]]
-           (junit/handle-event! {:type event})))
-      (is (= [:create-pool :drain] @calls)))))
-
 (deftest ^:synchronized begin-test-run-removes-an-earlier-summary-test
   (testing "a run that bypasses clear-output! still can't leave an earlier summary beside its results"
     (let [deleted (atom 0)]
-      (with-redefs-fn {#'junit/run-depth           (atom 1)
-                       #'write/delete-summary!     #(swap! deleted inc)
+      (with-redefs-fn {#'write/delete-summary!     #(swap! deleted inc)
                        #'write/create-thread-pool! (constantly nil)}
         #(junit/handle-event! {:type :begin-test-run}))
       (is (= 1 @deleted)))))

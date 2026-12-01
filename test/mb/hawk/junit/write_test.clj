@@ -219,7 +219,9 @@
   (testing "cleaning removes an earlier run's summary and files, and recreates the dir"
     (do-with-output-dir
      (fn [dir]
-       (with-redefs-fn {#'write/write-failed? (atom false)}
+       ;; This test's own pool and failure flag, so the enclosing run's are untouched.
+       (with-redefs-fn {#'write/thread-pool   (atom nil)
+                        #'write/write-failed? (atom false)}
          #(do
             (write/write-summary! {:test 1, :pass 1, :fail 0, :error 0})
             (spit (io/file dir "old.xml") "<testsuite/>")
@@ -239,3 +241,16 @@
                   (slurp (io/file dir write/summary-filename))))))
         (finally
           (java.util.Locale/setDefault default))))))
+
+(deftest clean-output-dir-retires-old-writers-test
+  (testing "cleaning first drains writers a run left behind, so they can't write into the cleaned dir"
+    (do-with-output-dir
+     (fn [_dir]
+       (let [old-pool (Executors/newCachedThreadPool)]
+         ;; This test's own pool and failure flag, so the enclosing run's are untouched.
+         (with-redefs-fn {#'write/thread-pool   (atom old-pool)
+                          #'write/write-failed? (atom false)}
+           #(do
+              (write/clean-output-dir!)
+              (is (.isTerminated old-pool))
+              (is (nil? @@#'write/thread-pool)))))))))

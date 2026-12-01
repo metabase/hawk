@@ -29,15 +29,9 @@
   (let [[old] (swap-vals! fixture-errors dissoc ns-symbol)]
     (write/write-var-less-errors! ns-symbol (get old ns-symbol))))
 
-;; How many runs are under way. A test can start a run of its own (`hawk/run-tests` inside a test); that nested run
-;; shares the outer run's writers and errors, and only the outermost run sets them up and drains them.
-(defonce ^:private run-depth (atom 0))
-
 (defn clear-output!
   "Delete the JUnit output of an earlier run."
   []
-  ;; A run that threw before its `:summary` can't leave a later run looking nested.
-  (reset! run-depth 0)
   (write/clean-output-dir!))
 
 (defn write-summary!
@@ -80,19 +74,17 @@
 (defmethod handle-event!* :begin-test-run
   [_]
   (write/delete-summary!)
-  (when (= 1 (swap! run-depth inc))
-    (reset! fixture-errors {})
-    (reset! errors-outside-tests [])
-    (write/create-thread-pool!)))
+  (reset! fixture-errors {})
+  (reset! errors-outside-tests [])
+  (write/create-thread-pool!))
 
 ;; The end of one pass. The summary file waits for the whole run; see [[write-summary!]].
 (defmethod handle-event!* :summary
   [_]
-  (when (zero? (swap! run-depth #(max 0 (dec %))))
-    ;; Errors for a namespace that never reported `:end-test-ns`.
-    (doseq [ns-symbol (keys @fixture-errors)]
-      (write-fixture-errors! ns-symbol))
-    (write/wait-for-writes-to-finish)))
+  ;; Errors for a namespace that never reported `:end-test-ns`.
+  (doseq [ns-symbol (keys @fixture-errors)]
+    (write-fixture-errors! ns-symbol))
+  (write/wait-for-writes-to-finish))
 
 (defmethod handle-event!* :begin-test-ns
   [{test-ns :ns}]

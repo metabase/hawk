@@ -25,7 +25,7 @@
   (binding [*out* *err*]
     (apply println "Hawk:" args)))
 
-(declare summary-filename)
+(declare drain-writers! summary-filename)
 
 (defn delete-summary!
   "Delete the summary file, if there is one."
@@ -35,6 +35,8 @@
 (defn clean-output-dir!
   "Clear any files in the output dir, and forget earlier write failures; create the dir if needed."
   []
+  ;; Writers left by a run that never reached `:summary` must not move their files into the cleaned dir.
+  (drain-writers!)
   (reset! write-failed? false)
   (let [file (io/file *output-dir*)]
     ;; The summary goes first, so a kill partway through the rest can't leave it vouching for what remains.
@@ -341,18 +343,32 @@
 
 (defonce ^:private thread-pool (atom nil))
 
+(defn- drain-writers!
+  "Shut down the run's writer pool, if there is one, and wait up to 10 seconds for it to finish.
+  Writers still running then are interrupted, and count as failed writes."
+  []
+  (when-let [^ThreadPoolExecutor pool @thread-pool]
+    (.shutdown pool)
+    (when-not (.awaitTermination pool 10 TimeUnit/SECONDS)
+      ;; Interrupt them, so they don't write into a later `:times` pass.
+      (.shutdownNow pool)
+      (reset! write-failed? true)
+      (warn! "JUnit writers were still running after 10 seconds; the run is not marked finished."))
+    ;; Only this pool: a run that started meanwhile keeps its own.
+    (compare-and-set! thread-pool pool nil)))
+
 (defn create-thread-pool!
   "Create a thread pool to write JUnit output with. JUnit output is written in background threads so tests are not
   slowed down by it."
   []
-  (let [[^ThreadPoolExecutor old-val] (reset-vals! thread-pool (Executors/newCachedThreadPool
-                                                                (reify ThreadFactory
-                                                                  (newThread [_ r]
-                                                                    (doto (Thread. r)
-                                                                      (.setName "JUnit XML output writer")
-                                                                      (.setDaemon true))))))]
-    (when old-val
-      (.shutdown old-val))))
+  ;; A pass that never reached `:summary` can leave writers behind; let them finish before new ones start.
+  (drain-writers!)
+  (reset! thread-pool (Executors/newCachedThreadPool
+                       (reify ThreadFactory
+                         (newThread [_ r]
+                           (doto (Thread. r)
+                             (.setName "JUnit XML output writer")
+                             (.setDaemon true)))))))
 
 (defn write-ns-result!
   "Submit a background thread task to write the JUnit output for the tests in a namespace when an `:end-test-ns` event
@@ -368,20 +384,6 @@
       (catch Exception _
         (reset! write-failed? true)
         (warn! "could not write JUnit results for" (str (:ns result)) "(the writers had shut down)")))))
-
-(defn- drain-writers!
-  "Shut down the run's writer pool, if there is one, and wait up to 10 seconds for it to finish.
-  Writers still running then are interrupted, and count as failed writes."
-  []
-  (when-let [^ThreadPoolExecutor pool @thread-pool]
-    (.shutdown pool)
-    (when-not (.awaitTermination pool 10 TimeUnit/SECONDS)
-      ;; Interrupt them, so they don't write into a later `:times` pass.
-      (.shutdownNow pool)
-      (reset! write-failed? true)
-      (warn! "JUnit writers were still running after 10 seconds; the run is not marked finished."))
-    ;; Only this pool: a run that started meanwhile keeps its own.
-    (compare-and-set! thread-pool pool nil)))
 
 (defn wait-for-writes-to-finish
   "Wait up to 10 seconds for the thread pool that writes results to finish.

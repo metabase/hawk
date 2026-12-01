@@ -122,7 +122,9 @@
     (with-redefs-fn {#'hawk.junit/handle-event!  (constantly nil)
                      #'hawk.junit/clear-output!  (constantly nil)
                      #'hawk.junit/write-summary! #(swap! summaries conj (select-keys % [:test :pass :fail :error]))}
-      #(binding [*out* (java.io.StringWriter.)]
+      ;; As a top-level run: this test already runs inside one, which would make the call nested.
+      #(with-bindings {#'hawk/*in-run?* false
+                       #'*out*          (java.io.StringWriter.)}
          (#'hawk/find-and-run-tests-with-options (merge {:mode :repl} options))))
     @summaries))
 
@@ -134,3 +136,21 @@
   (testing "a run that selects no tests still finishes, so it gets a summary"
     (is (= [{:test 0, :pass 0, :fail 0, :error 0}]
            (summaries-written {:only ['mb.hawk.core-test], :only-tags [:no-such-tag]})))))
+
+(deftest ^:synchronized nested-run-writes-no-junit-test
+  (testing "a run that a test starts reports nothing to JUnit, which belongs to the outer run"
+    (let [events (atom [])]
+      (with-redefs-fn {#'hawk.junit/handle-event! #(swap! events conj (:type %))}
+        #(binding [*out* (java.io.StringWriter.)]
+           (with-bindings {#'hawk/*in-run?* true}
+             (hawk/run-tests [#'simple]))))
+      (is (empty? @events))))
+
+  (testing "a top-level run does report to JUnit"
+    (let [events (atom [])]
+      (with-redefs-fn {#'hawk.junit/handle-event! #(swap! events conj (:type %))}
+        #(binding [*out* (java.io.StringWriter.)]
+           (with-bindings {#'hawk/*in-run?* false}
+             (hawk/run-tests [#'simple]))))
+      (is (= [:begin-test-run :summary]
+             (filter #{:begin-test-run :summary} @events))))))
