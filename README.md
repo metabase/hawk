@@ -75,9 +75,9 @@ Hawk automatically generates JUnit output using bespoke JUnit output code that p
 else.
 
 Hawk writes each file under a temporary name and renames it into place, so a run that is killed never leaves a
-half-written `.xml` file; ignore any `.tmp` file it leaves. Errors that belong to no test var, such as a fixture that
-throws, go to `mb_hawk_var_less_errors.<namespace>.xml` when their namespace ends, just before its results, and to
-`mb_hawk_var_less_errors.xml` as they happen when they have no namespace. Once every other file is written, Hawk
+half-written `.xml` file; ignore any `.tmp` file it leaves. Errors that belong to no test var go to
+`mb_hawk_fixture_errors.<namespace>.xml` when they come from a namespace's fixtures, written when the namespace ends and
+just before its results, and to `mb_hawk_errors_outside_tests.xml` as they happen when they have no namespace. Once every other file is written, Hawk
 writes the run's counts to `mb_hawk_summary.json`. A directory with no summary file is from a run that did not finish,
 or one where a file failed to write, and its other files cover only the namespaces that finished.
 

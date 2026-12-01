@@ -137,8 +137,8 @@
        (write/write-var-less-errors! nil [{:message "first", :actual (ex-info "first" {})}])
        (write/write-var-less-errors! nil [{:message "first", :actual (ex-info "first" {})}
                                           {:message "second", :actual (ex-info "second" {})}])
-       (is (= ["mb_hawk_var_less_errors.xml"] (file-names dir)))
-       (is (= "2" (-> (io/file dir "mb_hawk_var_less_errors.xml") xml/parse :attrs :errors))))))
+       (is (= ["mb_hawk_errors_outside_tests.xml"] (file-names dir)))
+       (is (= "2" (-> (io/file dir "mb_hawk_errors_outside_tests.xml") xml/parse :attrs :errors))))))
 
   (testing "an empty batch writes nothing"
     (do-with-output-dir
@@ -150,7 +150,7 @@
     (do-with-output-dir
      (fn [dir]
        (write/write-var-less-errors! 'my.app-test [{:message "boom", :actual (ex-info "boom" {})}])
-       (is (= ["mb_hawk_var_less_errors.my.app_test.xml"] (file-names dir)))))))
+       (is (= ["mb_hawk_fixture_errors.my.app_test.xml"] (file-names dir)))))))
 
 (deftest failed-write-test
   (testing "a failed write is logged, leaves no file, and keeps the run from being marked finished"

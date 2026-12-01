@@ -283,9 +283,11 @@
 (defn var-less-errors-filename
   "The file for the var-less errors of `test-ns`, a namespace symbol, or of no namespace when it is nil."
   [test-ns]
+  ;; An error with a namespace but no var comes from one of its fixtures. The prefix keeps these names apart from the
+  ;; namespace results files, which are named after namespaces alone.
   (if test-ns
-    (str "mb_hawk_var_less_errors." (munge test-ns) ".xml")
-    "mb_hawk_var_less_errors.xml"))
+    (str "mb_hawk_fixture_errors." (munge test-ns) ".xml")
+    "mb_hawk_errors_outside_tests.xml"))
 
 (defn write-var-less-errors!
   "Write the var-less `errors` of `test-ns` (a namespace symbol, or nil for none) to [[var-less-errors-filename]],
