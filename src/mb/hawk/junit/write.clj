@@ -350,19 +350,25 @@
           (binding [*out* *err*]
             (println "Hawk could not write JUnit results for" (str (:ns result)) "(the writers had shut down)")))))))
 
+(defn- drain-writers!
+  "Shut down the run's writer pool and wait up to 10 seconds for it to finish.
+  Returns true when it finished, or when there was no pool."
+  []
+  (if-let [^ThreadPoolExecutor pool @thread-pool]
+    (do
+      (.shutdown pool)
+      (let [finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
+        ;; Only this pool: a run that started meanwhile keeps its own.
+        (compare-and-set! thread-pool pool nil)
+        finished?))
+    true))
+
 (defn wait-for-writes-to-finish
   "Wait up to 10 seconds for the thread pool that writes results to finish.
   Returns true when every file of the run was written, and false when a write failed or was still running."
   []
-  (let [finished? (if-let [^ThreadPoolExecutor pool @thread-pool]
-                    (let [_         (.shutdown pool)
-                          finished? (.awaitTermination pool 10 TimeUnit/SECONDS)]
-                      ;; Only this pool: a run that started meanwhile keeps its own.
-                      (compare-and-set! thread-pool pool nil)
-                      finished?)
-                    true)]
-    (if finished?
-      (not @write-failed?)
-      (binding [*out* *err*]
-        (println "Hawk's JUnit writers were still running after 10 seconds; the run is not marked finished.")
-        false))))
+  (if (drain-writers!)
+    (not @write-failed?)
+    (binding [*out* *err*]
+      (println "Hawk's JUnit writers were still running after 10 seconds; the run is not marked finished.")
+      false)))
