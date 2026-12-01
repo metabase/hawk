@@ -258,7 +258,9 @@
   (let [start-time-ms   (System/currentTimeMillis)
         options         (normalize-options options)
         test-vars       (find-tests-with-options options)
-        _               (hawk.hooks/before-run options)
+        ;; Hooks run as part of this run, so a run a hook starts is nested too.
+        _               (binding [*in-run?* true]
+                          (hawk.hooks/before-run options))
         [summary fail?] (try
                           (let [summary (if-let [n (get options :times)]
                                           (run-tests-n-times test-vars options n)
@@ -272,10 +274,12 @@
                             (println (if fail? "Tests failed." "All tests passed."))
                             [summary fail?])
                           (finally
-                            (hawk.hooks/after-run options)))]
+                            (binding [*in-run?* true]
+                              (hawk.hooks/after-run options))))]
     ;; Only here, once every `:times` pass and the after-run hooks are done: a run that throws before this, or is
     ;; killed, leaves no summary.
-    (when-not *in-run?*
+    ;; A caller's own `:report` replaces Hawk's, JUnit handler included, so there are no files to vouch for.
+    (when-not (or *in-run?* (:report options))
       (hawk.junit/write-summary! summary))
     (case (:mode options)
       (:cli/local :cli/ci) (System/exit (if fail? 1 0))

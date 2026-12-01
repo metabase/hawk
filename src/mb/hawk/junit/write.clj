@@ -350,8 +350,9 @@
   (when-let [^ThreadPoolExecutor pool @thread-pool]
     (.shutdown pool)
     (when-not (.awaitTermination pool 10 TimeUnit/SECONDS)
-      ;; Interrupt them, so they don't write into a later `:times` pass.
+      ;; Interrupt them and wait for them to stop, so they can't move a file into a later `:times` pass.
       (.shutdownNow pool)
+      (.awaitTermination pool 1 TimeUnit/MINUTES)
       (reset! write-failed? true)
       (warn! "JUnit writers were still running after 10 seconds; the run is not marked finished."))
     ;; Only this pool: a run that started meanwhile keeps its own.

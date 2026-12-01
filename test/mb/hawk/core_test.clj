@@ -3,6 +3,7 @@
    [clojure.set :as set]
    [clojure.test :refer :all]
    [mb.hawk.core :as hawk]
+   [mb.hawk.hooks :as hawk.hooks]
    [mb.hawk.junit :as hawk.junit]))
 
 (deftest simple
@@ -152,5 +153,23 @@
         #(binding [*out* (java.io.StringWriter.)]
            (with-bindings {#'hawk/*in-run?* false}
              (hawk/run-tests [#'simple]))))
+      (is (= [:begin-test-run :summary]
+             (filter #{:begin-test-run :summary} @events))))))
+
+(deftest ^:synchronized custom-reporter-gets-no-summary-test
+  (testing "a run with its own :report writes no JUnit files, so it gets no summary"
+    (is (empty? (summaries-written {:only ['mb.hawk.core-test/simple], :report (constantly nil)})))))
+
+(deftest ^:synchronized hook-started-run-writes-no-junit-test
+  (testing "a run that an after-run hook starts is nested, and reports nothing to JUnit"
+    (let [events (atom [])]
+      (with-redefs-fn {#'hawk.junit/handle-event!  #(swap! events conj (:type %))
+                       #'hawk.junit/clear-output!  (constantly nil)
+                       #'hawk.junit/write-summary! (constantly nil)
+                       #'hawk.hooks/after-run      (fn [_] (hawk/run-tests [#'simple]))}
+        #(with-bindings {#'hawk/*in-run?* false
+                         #'*out*          (java.io.StringWriter.)}
+           (#'hawk/find-and-run-tests-with-options {:mode :repl, :only ['mb.hawk.core-test/simple]})))
+      ;; One run's worth: the main run's, not the hook's.
       (is (= [:begin-test-run :summary]
              (filter #{:begin-test-run :summary} @events))))))
