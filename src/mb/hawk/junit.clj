@@ -14,7 +14,8 @@
 (defn- record-var-less-error!
   "Add `error` to the run's var-less errors and write the whole batch."
   [error]
-  ;; Errors from parallel tests can arrive together; the lock keeps the last file written the most complete one.
+  ;; Errors from parallel tests can arrive together. The lock keeps two writers off the same temporary file, and makes
+  ;; the last file written the most complete one.
   (locking var-less-errors
     (write/write-var-less-errors! (swap! var-less-errors conj error))))
 

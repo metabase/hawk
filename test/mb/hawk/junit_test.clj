@@ -24,18 +24,20 @@
               ["first fixture boom" "second fixture boom"]]
              @batches)))))
 
+(defn- summaries-written
+  "Handle a `:summary` event, with the namespace writers reporting `finished?`, and return the counts of each summary
+  written."
+  [finished?]
+  (let [summaries (atom [])]
+    (with-redefs-fn {#'write/wait-for-writes-to-finish (constantly finished?)
+                     #'write/write-summary!            #(swap! summaries conj %)}
+      #(junit/handle-event! {:type :summary, :test 3, :pass 5, :fail 1, :error 0}))
+    (map #(select-keys % [:test :pass :fail :error]) @summaries)))
+
 (deftest ^:synchronized summary-marks-a-finished-run-test
   (testing ":summary writes the marker once the namespace files are written"
-    (let [summaries (atom [])]
-      (with-redefs-fn {#'write/wait-for-writes-to-finish (constantly true)
-                       #'write/write-summary!            #(swap! summaries conj %)}
-        #(junit/handle-event! {:type :summary, :test 3, :pass 5, :fail 1, :error 0}))
-      (is (= [{:test 3, :pass 5, :fail 1, :error 0}]
-             (map #(select-keys % [:test :pass :fail :error]) @summaries)))))
+    (is (= [{:test 3, :pass 5, :fail 1, :error 0}]
+           (summaries-written true))))
 
   (testing ":summary writes no marker when namespace files were still being written"
-    (let [summaries (atom [])]
-      (with-redefs-fn {#'write/wait-for-writes-to-finish (constantly false)
-                       #'write/write-summary!            #(swap! summaries conj %)}
-        #(junit/handle-event! {:type :summary, :test 3, :pass 5, :fail 1, :error 0}))
-      (is (empty? @summaries)))))
+    (is (empty? (summaries-written false)))))

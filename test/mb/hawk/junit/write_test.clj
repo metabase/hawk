@@ -134,9 +134,9 @@
   (testing "each batch replaces the last one whole, leaving no temporary file"
     (do-with-output-dir
      (fn [dir]
-       (write/write-var-less-errors! [{:message "first" :actual (ex-info "first" {})}])
-       (write/write-var-less-errors! [{:message "first" :actual (ex-info "first" {})}
-                                      {:message "second" :actual (ex-info "second" {})}])
+       (write/write-var-less-errors! [{:message "first", :actual (ex-info "first" {})}])
+       (write/write-var-less-errors! [{:message "first", :actual (ex-info "first" {})}
+                                      {:message "second", :actual (ex-info "second" {})}])
        (is (= ["mb_hawk_var_less_errors.xml"] (file-names dir)))
        (is (= "2" (-> (io/file dir "mb_hawk_var_less_errors.xml") xml/parse :attrs :errors))))))
 
@@ -145,6 +145,21 @@
      (fn [dir]
        (write/write-var-less-errors! [])
        (is (empty? (file-names dir)))))))
+
+(deftest write-ns-result-test
+  (testing "a namespace's results land in its own file, leaving no temporary file"
+    (do-with-output-dir
+     (fn [dir]
+       (#'write/write-ns-result!* {:ns            (the-ns 'mb.hawk.junit.write-test)
+                                   :duration-ms   5
+                                   :timestamp     "2026-12-01T00:00:00Z"
+                                   :test-count    0
+                                   :error-count   0
+                                   :failure-count 0
+                                   :results       []})
+       (is (= ["mb.hawk.junit.write_test.xml"] (file-names dir)))
+       (is (= "mb.hawk.junit.write-test"
+              (-> (io/file dir "mb.hawk.junit.write_test.xml") xml/parse :attrs :name)))))))
 
 (deftest write-summary-test
   (testing "the summary file holds the run's counts as JSON"
