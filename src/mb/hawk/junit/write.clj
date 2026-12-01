@@ -361,7 +361,8 @@
                       (compare-and-set! thread-pool pool nil)
                       finished?)
                     true)]
-    (when-not finished?
+    (if finished?
+      (not @write-failed?)
       (binding [*out* *err*]
-        (println "Hawk's JUnit writers were still running after 10 seconds; the run is not marked finished.")))
-    (and finished? (not @write-failed?))))
+        (println "Hawk's JUnit writers were still running after 10 seconds; the run is not marked finished.")
+        false))))
