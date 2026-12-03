@@ -6,10 +6,41 @@
 
 (set! *warn-on-reflection* true)
 
-;; Var-less `:error`s (fixture-init throws, namespace load/compile errors) belong to no test var, so they can't be
-;; attached to a namespace's `<testcase>` output. We collect them here across the run and hand the batch to
-;; `write/write-var-less-errors!` at `:summary`. See `mb.hawk.junit.write`.
-(defonce ^:private var-less-errors (atom []))
+;; Var-less `:error`s belong to no test var, so they can't be attached to a namespace's `<testcase>` output. Those from
+;; a namespace's fixtures are kept by namespace symbol and written when it ends. Those with no namespace are rare, and
+;; their file is rewritten as each one arrives. See `mb.hawk.junit.write`.
+(defonce ^:private fixture-errors (atom {}))
+
+(defonce ^:private errors-outside-tests (atom []))
+
+(defn- record-var-less-error!
+  "Keep `error` with its namespace's fixture errors, or write it at once when it has no namespace."
+  [error]
+  ;; The path starts with the namespace object, or its symbol.
+  (if-let [ns-symbol (some-> error :testing-path first str symbol)]
+    (swap! fixture-errors update ns-symbol (fnil conj []) error)
+    ;; The lock keeps two writers off the same temporary file, and makes the last file written the most complete.
+    (locking errors-outside-tests
+      (write/write-var-less-errors! nil (swap! errors-outside-tests conj error)))))
+
+(defn- write-fixture-errors!
+  "Write the fixture errors recorded for `ns-symbol`, and forget them."
+  [ns-symbol]
+  (let [[old] (swap-vals! fixture-errors dissoc ns-symbol)]
+    (write/write-var-less-errors! ns-symbol (get old ns-symbol))))
+
+(defn clear-output!
+  "Delete the JUnit output of an earlier run."
+  []
+  (write/clean-output-dir!))
+
+(defn write-summary!
+  "Write the run's `summary` counts to `mb_hawk_summary.json` once every other JUnit file of the run is written, and
+  nothing when a file is missing.
+  Call it once the whole run, every `:times` pass and the after-run hooks included, has finished."
+  [summary]
+  (when (write/wait-for-writes-to-finish)
+    (write/write-summary! summary)))
 
 (defmulti ^:private handle-event!*
   {:arglists '([event])}
@@ -37,15 +68,22 @@
 (defmethod handle-event!* :default
   [_])
 
+;; The start of one pass. The output dir is cleared once per run, by [[clear-output!]], so a `:times` pass keeps the
+;; files and write failures of the passes before it. Any summary goes, though: a `run-tests` call that bypasses
+;; [[clear-output!]] writes none of its own, and must not leave an earlier one beside its results.
 (defmethod handle-event!* :begin-test-run
   [_]
-  (write/clean-output-dir!)
-  (reset! var-less-errors [])
+  (write/delete-summary!)
+  (reset! fixture-errors {})
+  (reset! errors-outside-tests [])
   (write/create-thread-pool!))
 
+;; The end of one pass. The summary file waits for the whole run; see [[write-summary!]].
 (defmethod handle-event!* :summary
   [_]
-  (write/write-var-less-errors! @var-less-errors)
+  ;; Errors for a namespace that never reported `:end-test-ns`.
+  (doseq [ns-symbol (keys @fixture-errors)]
+    (write-fixture-errors! ns-symbol))
   (write/wait-for-writes-to-finish))
 
 (defmethod handle-event!* :begin-test-ns
@@ -61,6 +99,8 @@
 
 (defmethod handle-event!* :end-test-ns
   [{test-ns :ns, :as event}]
+  ;; Before the results, so a namespace with a results file always has its errors file too.
+  (write-fixture-errors! (ns-name test-ns))
   (let [context (::context (meta test-ns))
         result  (merge
                  event
@@ -121,5 +161,4 @@
     ;; have no associated var/namespace. `clojure.test` still counts them toward the run's error total (and thus the
     ;; exit code), so surface them via a separate JUnit file rather than dropping them. `*testing-path*` gives the
     ;; namespace and fixture scope when known, purely for a readable name. See `mb.hawk.junit.write`.
-    (swap! var-less-errors conj
-           (assoc event :testing-path eftest.report/*testing-path*))))
+    (record-var-less-error! (assoc event :testing-path eftest.report/*testing-path*))))

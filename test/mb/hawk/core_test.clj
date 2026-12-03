@@ -2,7 +2,9 @@
   (:require
    [clojure.set :as set]
    [clojure.test :refer :all]
-   [mb.hawk.core :as hawk]))
+   [mb.hawk.core :as hawk]
+   [mb.hawk.hooks :as hawk.hooks]
+   [mb.hawk.junit :as hawk.junit]))
 
 (deftest simple
   ;; need a test that already exists without moving them or circularity
@@ -111,3 +113,63 @@
   (testing "Can find tests when supplied a file path"
     (is (some #{#'only-test}
               (hawk/find-tests "test/mb/hawk/core_test.clj" nil)))))
+
+(defn- summaries-written
+  "Run the tests `options` select, as the CLI does but returning instead of exiting, and return the counts of each
+  JUnit summary written."
+  [options]
+  (let [summaries (atom [])]
+    ;; JUnit output stubbed out, so this run leaves the enclosing run's output alone.
+    (with-redefs-fn {#'hawk.junit/handle-event!  (constantly nil)
+                     #'hawk.junit/clear-output!  (constantly nil)
+                     #'hawk.junit/write-summary! #(swap! summaries conj (select-keys % [:test :pass :fail :error]))}
+      ;; As a top-level run: this test already runs inside one, which would make the call nested.
+      #(with-bindings {#'hawk/*in-run?* false
+                       #'*out*          (java.io.StringWriter.)}
+         (#'hawk/find-and-run-tests-with-options (merge {:mode :repl} options))))
+    @summaries))
+
+(deftest ^:synchronized summary-covers-the-whole-run-test
+  (testing "a run with :times writes one summary, with every pass's counts"
+    (is (= [{:test 2, :pass 2, :fail 0, :error 0}]
+           (summaries-written {:only ['mb.hawk.core-test/simple], :times 2}))))
+
+  (testing "a run that selects no tests still finishes, so it gets a summary"
+    (is (= [{:test 0, :pass 0, :fail 0, :error 0}]
+           (summaries-written {:only ['mb.hawk.core-test], :only-tags [:no-such-tag]})))))
+
+(deftest ^:synchronized nested-run-writes-no-junit-test
+  (testing "a run that a test starts reports nothing to JUnit, which belongs to the outer run"
+    (let [events (atom [])]
+      (with-redefs-fn {#'hawk.junit/handle-event! #(swap! events conj (:type %))}
+        #(binding [*out* (java.io.StringWriter.)]
+           (with-bindings {#'hawk/*in-run?* true}
+             (hawk/run-tests [#'simple]))))
+      (is (empty? @events))))
+
+  (testing "a top-level run does report to JUnit"
+    (let [events (atom [])]
+      (with-redefs-fn {#'hawk.junit/handle-event! #(swap! events conj (:type %))}
+        #(binding [*out* (java.io.StringWriter.)]
+           (with-bindings {#'hawk/*in-run?* false}
+             (hawk/run-tests [#'simple]))))
+      (is (= [:begin-test-run :summary]
+             (filter #{:begin-test-run :summary} @events))))))
+
+(deftest ^:synchronized custom-reporter-gets-no-summary-test
+  (testing "a run with its own :report writes no JUnit files, so it gets no summary"
+    (is (empty? (summaries-written {:only ['mb.hawk.core-test/simple], :report (constantly nil)})))))
+
+(deftest ^:synchronized hook-started-run-writes-no-junit-test
+  (testing "a run that an after-run hook starts is nested, and reports nothing to JUnit"
+    (let [events (atom [])]
+      (with-redefs-fn {#'hawk.junit/handle-event!  #(swap! events conj (:type %))
+                       #'hawk.junit/clear-output!  (constantly nil)
+                       #'hawk.junit/write-summary! (constantly nil)
+                       #'hawk.hooks/after-run      (fn [_] (hawk/run-tests [#'simple]))}
+        #(with-bindings {#'hawk/*in-run?* false
+                         #'*out*          (java.io.StringWriter.)}
+           (#'hawk/find-and-run-tests-with-options {:mode :repl, :only ['mb.hawk.core-test/simple]})))
+      ;; One run's worth: the main run's, not the hook's.
+      (is (= [:begin-test-run :summary]
+             (filter #{:begin-test-run :summary} @events))))))

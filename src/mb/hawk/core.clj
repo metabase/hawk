@@ -165,15 +165,22 @@
 
 (alter-var-root #'t/test-var (constantly run-test))
 
+(def ^:private ^:dynamic *in-run?*
+  "True inside [[run-tests]], so a run that a test starts knows it is nested."
+  false)
+
 (defn- reporter
   "Create a new test reporter/event handler, a function with the signature `(handle-event event)` that gets called once
-  for every [[clojure.test]] event, including stuff like `:begin-test-run`, `:end-test-var`, and `:fail`."
-  [options]
+  for every [[clojure.test]] event, including stuff like `:begin-test-run`, `:end-test-var`, and `:fail`.
+  A `nested?` run writes no JUnit output."
+  [options nested?]
   (let [stdout-reporter (case (:mode options)
                           (:cli/ci :repl) mb.eftest.report.pretty/report
                           :cli/local      mb.eftest.report.progress/report)]
     (fn handle-event [event]
-      (hawk.junit/handle-event! event)
+      ;; A nested run's results belong to the test that started it, not to the outer run's JUnit files.
+      (when-not nested?
+        (hawk.junit/handle-event! event))
       (hawk.speak/handle-event! event)
       (stdout-reporter event))))
 
@@ -203,16 +210,18 @@
                         options)]
      (when-not (every? var? test-vars)
        (throw (ex-info "Invalid test vars" {:test-vars test-vars, :options options})))
-     (binding [*parallel-test-counter* (atom {})]
-       (merge
-        (mb.eftest.runner/run-tests
-         test-vars
+     (let [nested? *in-run?*]
+       (binding [*in-run?*               true
+                 *parallel-test-counter* (atom {})]
          (merge
-          {:capture-output? false
-           :multithread?    :vars
-           :report          (reporter options)}
-          options))
-        @*parallel-test-counter*)))))
+          (mb.eftest.runner/run-tests
+           test-vars
+           (merge
+            {:capture-output? false
+             :multithread?    :vars
+             :report          (reporter options nested?)}
+            options))
+          @*parallel-test-counter*))))))
 
 (defn- run-tests-n-times
   "[[run-tests]] but repeat `n` times.
@@ -242,10 +251,16 @@
   "Entrypoint for the test runner. `options` are passed directly to `eftest`; see https://github.com/weavejester/eftest
   for full list of options."
   [options]
+  ;; Before discovery, so a run that fails or is killed before its first test leaves no summary from an earlier run.
+  ;; A run started by a test leaves the outer run's output alone.
+  (when-not *in-run?*
+    (hawk.junit/clear-output!))
   (let [start-time-ms   (System/currentTimeMillis)
         options         (normalize-options options)
         test-vars       (find-tests-with-options options)
-        _               (hawk.hooks/before-run options)
+        ;; Hooks run as part of this run, so a run a hook starts is nested too.
+        _               (binding [*in-run?* true]
+                          (hawk.hooks/before-run options))
         [summary fail?] (try
                           (let [summary (if-let [n (get options :times)]
                                           (run-tests-n-times test-vars options n)
@@ -259,7 +274,13 @@
                             (println (if fail? "Tests failed." "All tests passed."))
                             [summary fail?])
                           (finally
-                            (hawk.hooks/after-run options)))]
+                            (binding [*in-run?* true]
+                              (hawk.hooks/after-run options))))]
+    ;; Only here, once every `:times` pass and the after-run hooks are done: a run that throws before this, or is
+    ;; killed, leaves no summary.
+    ;; A caller's own `:report` replaces Hawk's, JUnit handler included, so there are no files to vouch for.
+    (when-not (or *in-run?* (:report options))
+      (hawk.junit/write-summary! summary))
     (case (:mode options)
       (:cli/local :cli/ci) (System/exit (if fail? 1 0))
       :repl                summary)))

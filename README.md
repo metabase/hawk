@@ -74,6 +74,14 @@ Hawk automatically generates JUnit output using bespoke JUnit output code that p
 `target/junit`, and only in `:cli/ci` mode. Not currently configurable! Submit a PR if you want to output it somewhere
 else.
 
+Hawk writes each file under a temporary name and renames it into place, so a run that is killed never leaves a
+half-written `.xml` file; ignore any `.tmp` file it leaves. Errors that belong to no test var go to
+`mb_hawk_fixture_errors.<namespace>.xml` when they come from a namespace's fixtures, written when the namespace ends and
+just before its results, and to `mb_hawk_errors_outside_tests.xml` as they happen when they have no namespace. Once every other file is written, Hawk
+writes the run's counts to `mb_hawk_summary.json`. A directory with no summary file is from a run that did not finish,
+or one where a file failed to write, and its other files cover only the namespaces that finished. With `:times`, each
+namespace's file holds its last pass, while the summary counts every pass.
+
 ## Parallel Tests
 
 Unlike Eftest, parallelization in Hawk tests is opt-in. This is mostly a byproduct of it beginning life as the
