@@ -103,6 +103,37 @@
     {:only-tags [:exclude-this-test]}
     {:only-tags #{:exclude-this-test}}))
 
+(deftest only-tags-text-filter-test
+  (let [loaded     (atom [])
+        load-ns    @#'hawk/load-test-namespace
+        find-tests (fn [options]
+                     (reset! loaded [])
+                     (with-redefs [hawk/load-test-namespace (fn [ns-symb]
+                                                              (swap! loaded conj ns-symb)
+                                                              (load-ns ns-symb))]
+                       (doall (hawk/find-tests "test/mb/hawk/text_filter"
+                                               (merge {:only-tags [:mb.hawk.text-filter/tag]} options)))))]
+    (testing "Without the option, Hawk loads each namespace to read its tags"
+      (is (= ['mb.hawk.text-filter.tagged-test/tagged-test]
+             (map symbol (find-tests {}))))
+      (is (= #{'mb.hawk.text-filter.tagged-test 'mb.hawk.text-filter.untagged-test}
+             (set @loaded))))
+    (testing "With the option, Hawk does not load a file without the text of the tags, and finds the same tests"
+      (is (= ['mb.hawk.text-filter.tagged-test/tagged-test]
+             (map symbol (find-tests {:only-tags-text-filter true}))))
+      (is (= ['mb.hawk.text-filter.tagged-test]
+             @loaded)))
+    (testing "The option has no effect without :only-tags"
+      (find-tests {:only-tags nil, :only-tags-text-filter true})
+      (is (= #{'mb.hawk.text-filter.tagged-test 'mb.hawk.text-filter.untagged-test}
+             (set @loaded))))
+    (testing "A single file without the text of the tags is not loaded"
+      (reset! loaded [])
+      (with-redefs [hawk/load-test-namespace (fn [ns-symb] (swap! loaded conj ns-symb) (load-ns ns-symb))]
+        (is (empty? (hawk/find-tests "test/mb/hawk/text_filter/untagged_test.clj"
+                                     {:only-tags [:mb.hawk.text-filter/tag], :only-tags-text-filter true}))))
+      (is (empty? @loaded)))))
+
 (deftest only-test
   (testing "Can find tests when supplied a namespace"
     (is (some #{#'only-test}

@@ -239,6 +239,15 @@ or ones individually marked `:my-project/e2e-test` like
   ...)
 ```
 
+Hawk loads a namespace before it can read its tags, so by default `:only-tags` loads all test namespaces. With
+`:only-tags-text-filter true`, Hawk does not load a file whose text does not contain each tag in `:only-tags`, e.g. the
+text `my-project/e2e-test`. This can make "Finding tests" much faster when few namespaces have the tags. Do not use it if
+a macro adds a tag that is not written in the file.
+
+```
+clj -X:test :only-tags [:my-project/e2e-test] :only-tags-text-filter true
+```
+
 ## Whole-Suite Hooks
 
 You can specify hooks to run before or after the entire test suite runs like so:

@@ -56,16 +56,36 @@
     (re-matches (re-pattern namespace-pattern) (name ns-symbol))
     true))
 
+(defn- tag-text
+  "The text of `tag` in a source file, e.g. `my-project/e2e-test` for `:my-project/e2e-test`."
+  [tag]
+  (subs (str tag) 1))
+
+(defn- may-have-only-tags?
+  "False when `:only-tags-text-filter` is set and the text of `file` does not contain each tag in `:only-tags`. Then no
+  test in `file` can have all of `:only-tags`, and we do not need to load its namespace."
+  [file {:keys [only-tags only-tags-text-filter]}]
+  (or (not only-tags-text-filter)
+      (empty? only-tags)
+      (let [text (slurp file)]
+        (every? #(str/includes? text (tag-text %)) only-tags))))
+
+(defn- file-namespace
+  "The namespace that `file` declares, or nil. Almost exact code from `ns.find/find-namespaces-in-dir`."
+  [file]
+  (let [[_ nom :as decl] (try (ns.file/read-file-ns-decl file)
+                              (catch Exception _ nil))]
+    (when (and decl nom (symbol? nom))
+      nom)))
+
 ;; directory or file
 (defmethod find-tests java.io.File
   [^java.io.File file {:keys [namespace-pattern exclude-directories], :as options}]
   (cond
     ;; handle regular files
     (.isFile file)
-    ;; almost exact code from `ns.find/find-namespaces-in-dir`
-    (let [[_ nom :as decl] (try (ns.file/read-file-ns-decl file)
-                                (catch Exception _ nil))]
-      (when (and decl nom (symbol? nom))
+    (when-let [nom (file-namespace file)]
+      (when (may-have-only-tags? file options)
         (find-tests nom options)))
 
     ;; handle directories
@@ -73,8 +93,12 @@
     (when (and (not (str/includes? (str file) ".gitlibs/libs"))
                (not (exclude-directory? file exclude-directories)))
       (println "Looking for test namespaces in directory" (str file))
-      (->> (ns.find/find-namespaces-in-dir file)
-           (filter #(include-namespace? % namespace-pattern))
+      (->> (ns.find/find-sources-in-dir file)
+           (keep (fn [source-file]
+                   (when-let [nom (file-namespace source-file)]
+                     (when (and (include-namespace? nom namespace-pattern)
+                                (may-have-only-tags? source-file options))
+                       nom))))
            (mapcat #(find-tests % options))))))
 
 (defn- load-test-namespace [ns-symb]
@@ -139,7 +163,8 @@
   (when only
     (println "Running tests in" (pr-str only)))
   (let [start-time-ms (System/currentTimeMillis)
-        tests         (-> (find-tests only options)
+        ;; `find-tests` is lazy: realize it here, so that the time below includes the load of the namespaces
+        tests         (-> (vec (find-tests only options))
                           (hawk.partition/partition-tests options))]
     (printf "Finding tests took %s.\n" (u/format-milliseconds (- (System/currentTimeMillis) start-time-ms)))
     (println "Running" (count tests) "tests")
